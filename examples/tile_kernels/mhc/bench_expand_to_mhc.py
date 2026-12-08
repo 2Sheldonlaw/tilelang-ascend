@@ -60,7 +60,7 @@ def measure_bw_peak() -> float:
     return 2 * x.numel() * 4 / (t * 1e-3) / 1e9
 
 
-def bench_graph_vs_loop(n: int, mhc: int, h: int, iters: int = 20) -> dict:
+def bench_npu_graph(n: int, mhc: int, h: int, iters: int = 20) -> dict:
     """Compare python-loop submission vs NPU Graph replay for a 4-kernel sequence.
 
     The single-kernel acceptance (do_bench per op) is not affected by this; the
@@ -149,7 +149,7 @@ def main() -> None:
 
     if args.graph:
         n, mhc, h = cases[0]
-        r = bench_graph_vs_loop(n, mhc, h)
+        r = bench_npu_graph(n, mhc, h)
         print(f"\ngraph vs loop (4-kernel sequence x20, n={n} mhc={mhc} h={h}):")
         print(
             f"  python loop: {r['t_loop_ms'] * 1e3:.0f}us total, {r['ms_per_iter_loop']:.0f}us/iter | "
