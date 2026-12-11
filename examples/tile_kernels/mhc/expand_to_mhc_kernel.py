@@ -15,7 +15,9 @@ Strategy (borrowed from the A5 reference):
   - bwd reads the (mhc, h_blk) block with a single T.copy, casts bf16 ->
     fp32, reduces along the mhc axis in fp32, casts back to bf16;
   - a non-divisible tail of h is handled with a compile-time-sized tail
-    tile, so no host-side padding is needed.
+    tile, so no host-side padding is needed;
+  - shapes whose kernel would allocate more UB than one vector core has are
+    rejected on the host before anything is compiled.
 """
 
 import tilelang
@@ -26,6 +28,7 @@ VEC_NUM = 2
 H_BLK_CANDIDATES = (4096, 3584, 3072, 2560, 2048, 1024, 512)
 _DTYPE = "bfloat16"
 _ACCUM_DTYPE = "float32"
+_UB_CAPACITY_BYTES = 196352
 
 _PASS_CONFIGS = {
     tilelang.PassConfigKey.TL_ASCEND_AUTO_CV_COMBINE: True,
@@ -126,6 +129,32 @@ def _align_up_16(h: int) -> int:
     return -(-h // 16) * 16
 
 
+def _ub_bytes(mhc: int, h_pad: int, is_bwd: bool) -> int:
+    """UB bytes the compiled kernel allocates for one (mhc, h_pad) pair."""
+    h_blk = _select_h_blk(h_pad)
+    tail = h_pad % h_blk
+    if is_bwd:
+        tile = (10 * mhc + 6) * h_blk
+        rem = (6 * mhc + 6) * tail
+        scratch = 0 if h_pad >= h_blk else 2 * mhc * tail
+    else:
+        tile = (4 + 2 * mhc) * h_blk
+        rem = (2 + 2 * mhc) * tail
+        scratch = 32
+    if h_pad < h_blk:
+        tile = 0
+    return tile + rem + scratch
+
+
+def _check_ub_fits(mhc: int, h_pad: int, is_bwd: bool) -> None:
+    needed = _ub_bytes(mhc, h_pad, is_bwd)
+    name = "bwd" if is_bwd else "fwd"
+    assert needed <= _UB_CAPACITY_BYTES, (
+        f"expand_to_mhc_{name} does not support h={h_pad} (h padded to a multiple of 16) with mhc={mhc}: "
+        f"the kernel needs {needed} bytes of UB, but a vector core has {_UB_CAPACITY_BYTES}"
+    )
+
+
 _fwd_kernel_cache = {}
 _bwd_kernel_cache = {}
 
@@ -156,6 +185,7 @@ def expand_to_mhc_fwd(x: torch.Tensor, o: torch.Tensor | None = None) -> torch.T
     assert tuple(o.shape) == (n, mhc, h), f"o must be ({n}, {mhc}, {h}), got {tuple(o.shape)}"
 
     h_pad = _align_up_16(h)
+    _check_ub_fits(mhc, h_pad, is_bwd=False)
     x = x.contiguous()
     if h_pad == h:
         kernel = _get_fwd_kernel(mhc, h, _select_h_blk(h))
@@ -180,6 +210,7 @@ def expand_to_mhc_bwd(o_grad: torch.Tensor, x_grad: torch.Tensor | None = None) 
     assert tuple(x_grad.shape) == (n, h), f"x_grad must be ({n}, {h}), got {tuple(x_grad.shape)}"
 
     h_pad = _align_up_16(h)
+    _check_ub_fits(mhc, h_pad, is_bwd=True)
     o_grad = o_grad.contiguous()
     if h_pad == h:
         kernel = _get_bwd_kernel(mhc, h, _select_h_blk(h))

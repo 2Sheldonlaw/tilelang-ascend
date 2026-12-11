@@ -63,5 +63,14 @@ def test_expand_comprehensive(n0: int, n1: int, mhc_mult: int, h: int, expand_ex
     torch.testing.assert_close(x_grad_tl, x_ref.grad)
 
 
+@pytest.mark.parametrize(("mhc_mult", "h"), [(4, 6000), (8, 7168)])
+def test_expand_bwd_rejects_shapes_exceeding_ub(mhc_mult: int, h: int, expand_example) -> None:
+    import torch
+
+    o_grad = torch.randn(8, mhc_mult, h, dtype=torch.bfloat16, device="npu")
+    with pytest.raises(AssertionError, match="UB"):
+        expand_example.expand_to_mhc_bwd(o_grad)
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
